@@ -47,24 +47,54 @@ async function syncDeclarations(): Promise<void> {
 
     // 获取对应的.h文件路径
     const cFilePath = document.fileName;
-    const hFilePath = cFilePath.replace(/\.c$/, '.h');
+    const hFileName = path.basename(cFilePath).replace(/\.c$/, '.h');
+    const sameDirHPath = cFilePath.replace(/\.c$/, '.h');
     const workspaceFolder = vscode.workspace.getWorkspaceFolder(document.uri);
 
     // 检查.h文件是否存在
     let targetHFile: string | undefined;
     
-    if (fs.existsSync(hFilePath)) {
-        targetHFile = hFilePath;
-    } else {
-        // .h文件不存在，询问用户
+    // 1. 先在同目录查找
+    if (fs.existsSync(sameDirHPath)) {
+        targetHFile = sameDirHPath;
+    } 
+    // 2. 在项目目录中搜索同名.h文件
+    else if (workspaceFolder) {
+        const foundHFiles = await findHeaderInWorkspace(hFileName, workspaceFolder.uri.fsPath);
+        
+        if (foundHFiles.length === 1) {
+            // 只找到一个，直接使用
+            targetHFile = foundHFiles[0];
+        } else if (foundHFiles.length > 1) {
+            // 找到多个，让用户选择
+            const items = foundHFiles.map(f => ({
+                label: path.basename(f),
+                description: path.relative(workspaceFolder.uri.fsPath, f),
+                value: f
+            }));
+            
+            const selected = await vscode.window.showQuickPick(items, {
+                placeHolder: `找到多个 ${hFileName}，请选择目标文件`
+            });
+            
+            if (selected) {
+                targetHFile = selected.value;
+            } else {
+                return;
+            }
+        }
+    }
+    
+    // 3. 如果还没找到，询问用户
+    if (!targetHFile) {
         const choice = await vscode.window.showQuickPick(
             [
-                { label: `创建同名头文件: ${path.basename(hFilePath)}`, value: 'create' },
+                { label: `创建同名头文件: ${hFileName}`, value: 'create' },
                 { label: '选择现有的.h文件...', value: 'select' },
                 { label: '取消', value: 'cancel' }
             ],
             {
-                placeHolder: `未找到同名头文件 ${path.basename(hFilePath)}，请选择操作`
+                placeHolder: `未找到同名头文件 ${hFileName}，请选择操作`
             }
         );
 
@@ -73,9 +103,9 @@ async function syncDeclarations(): Promise<void> {
         }
 
         if (choice.value === 'create') {
-            // 创建新的.h文件
-            await createHeaderFile(hFilePath, path.basename(cFilePath));
-            targetHFile = hFilePath;
+            // 创建新的.h文件（在.c文件同目录）
+            await createHeaderFile(sameDirHPath, path.basename(cFilePath));
+            targetHFile = sameDirHPath;
         } else {
             // 选择现有.h文件
             const files = await vscode.window.showOpenDialog({
@@ -144,7 +174,7 @@ async function syncDeclarations(): Promise<void> {
         const edit = new vscode.WorkspaceEdit();
         
         const insertText = newDeclarations.map(d => d + '\n').join('');
-        edit.insert(new vscode.Uri(targetHFile), position, insertText);
+        edit.insert(vscode.Uri.file(targetHFile), position, insertText);
         
         await vscode.workspace.applyEdit(edit);
         await hDoc.save();
@@ -228,6 +258,42 @@ function showResult(functions: CFunction[], hFilePath: string): void {
             });
         }
     });
+}
+
+/**
+ * 在项目目录中搜索同名.h文件
+ * @param hFileName 头文件名（如 md_crc.h）
+ * @param workspacePath 项目目录路径
+ * @returns 找到的.h文件路径列表
+ */
+async function findHeaderInWorkspace(hFileName: string, workspacePath: string): Promise<string[]> {
+    const results: string[] = [];
+    
+    // 递归搜索项目目录
+    async function searchDir(dir: string): Promise<void> {
+        if (!fs.existsSync(dir)) {
+            return;
+        }
+        
+        const entries = fs.readdirSync(dir, { withFileTypes: true });
+        
+        for (const entry of entries) {
+            const fullPath = path.join(dir, entry.name);
+            
+            // 跳过常见的忽略目录
+            if (entry.isDirectory()) {
+                const ignoreDirs = ['node_modules', '.git', 'dist', 'build', 'out', 'bin', 'obj', '.vscode'];
+                if (!ignoreDirs.includes(entry.name)) {
+                    await searchDir(fullPath);
+                }
+            } else if (entry.isFile() && entry.name === hFileName) {
+                results.push(fullPath);
+            }
+        }
+    }
+    
+    await searchDir(workspacePath);
+    return results;
 }
 
 export function deactivate() {}
