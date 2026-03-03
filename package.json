@@ -3,7 +3,7 @@
   "displayName": "C Declaration Sync",
   "description": "自动将.c文件中的非static函数声明同步到.h文件",
   "version": "0.0.1",
-  "publisher": "embedded-dev",
+  "publisher": "zack(zzk)",
   "engines": {
     "vscode": "^1.85.0"
   },
