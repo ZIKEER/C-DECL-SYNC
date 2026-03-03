@@ -1,0 +1,49 @@
+{
+  "name": "c-decl-sync",
+  "displayName": "C Declaration Sync",
+  "description": "自动将.c文件中的非static函数声明同步到.h文件",
+  "version": "0.0.1",
+  "publisher": "embedded-dev",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Other"
+  ],
+  "activationEvents": [
+    "onLanguage:c"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "cDeclSync.syncDeclarations",
+        "title": "C声明同步: 同步函数声明到头文件"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "cDeclSync.syncDeclarations",
+          "group": "navigation@100",
+          "when": "editorLangId == c"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "lint": "eslint src --ext ts"
+  },
+  "devDependencies": {
+    "@types/node": "^20.10.0",
+    "@types/vscode": "^1.85.0",
+    "@typescript-eslint/eslint-plugin": "^6.13.0",
+    "@typescript-eslint/parser": "^6.13.0",
+    "eslint": "^8.54.0",
+    "typescript": "^5.3.2"
+  }
+}
