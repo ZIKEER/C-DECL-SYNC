@@ -147,42 +147,9 @@ async function syncDeclarations(): Promise<void> {
     // 生成新声明
     const newDeclarations = newFunctions.map(f => f.declaration);
     
-    // 选择插入位置
-    const insertChoice = await vscode.window.showQuickPick(
-        [
-            { label: '追加到文件末尾', value: 'append' },
-            { label: '插入到指定位置', value: 'insert' }
-        ],
-        { placeHolder: '选择声明插入位置' }
-    );
-
-    if (!insertChoice) {
-        return;
-    }
-
-    let updatedContent: string;
+    // 智能定位插入位置并插入声明
+    const updatedContent = insertDeclarationsSmart(hContent, newDeclarations);
     
-    if (insertChoice.value === 'append') {
-        // 追加到文件末尾(在#endif之前)
-        updatedContent = appendDeclarations(hContent, newDeclarations);
-    } else {
-        // 打开.h文件让用户选择位置
-        const hDoc = await vscode.workspace.openTextDocument(targetHFile);
-        const hEditor = await vscode.window.showTextDocument(hDoc);
-        
-        const position = hEditor.selection.active;
-        const edit = new vscode.WorkspaceEdit();
-        
-        const insertText = newDeclarations.map(d => d + '\n').join('');
-        edit.insert(vscode.Uri.file(targetHFile), position, insertText);
-        
-        await vscode.workspace.applyEdit(edit);
-        await hDoc.save();
-        
-        showResult(newFunctions, targetHFile);
-        return;
-    }
-
     // 写入更新后的内容
     fs.writeFileSync(targetHFile, updatedContent, 'utf-8');
     
@@ -218,32 +185,301 @@ async function createHeaderFile(filePath: string, sourceFileName: string): Promi
 }
 
 /**
- * 将声明追加到.h文件末尾
+ * 智能定位并插入函数声明
+ * 策略：
+ * 1. 查找现有函数声明区域，追加到最后一个声明后面
+ * 2. 如果没有现有声明，查找标记注释（如 "Function Declarations"）
+ * 3. 在 #include 和数据结构定义之后插入
  */
-function appendDeclarations(content: string, declarations: string[]): string {
+function insertDeclarationsSmart(content: string, declarations: string[]): string {
     const lines = content.split('\n');
     
-    // 查找 #endif 的位置
-    let endifIndex = -1;
-    for (let i = lines.length - 1; i >= 0; i--) {
-        if (lines[i].trim().startsWith('#endif')) {
-            endifIndex = i;
-            break;
+    // 生成要插入的声明文本
+    const declText = declarations.map(d => d + '\n').join('');
+    
+    // 策略1：查找现有函数声明区域
+    const lastDeclIndex = findLastDeclarationIndex(lines);
+    if (lastDeclIndex !== -1) {
+        // 在最后一个声明后插入
+        const insertIndex = lastDeclIndex + 1;
+        lines.splice(insertIndex, 0, '', ...declText.trimEnd().split('\n'));
+        return lines.join('\n');
+    }
+    
+    // 策略2：查找标记注释
+    const markerIndex = findDeclarationMarker(lines);
+    if (markerIndex !== -1) {
+        // 在标记后插入
+        const insertIndex = markerIndex + 1;
+        lines.splice(insertIndex, 0, ...declText.trimEnd().split('\n'), '');
+        return lines.join('\n');
+    }
+    
+    // 策略3：在 #include 和数据结构定义之后插入
+    const insertPos = findInsertAfterIncludesAndStructs(lines);
+    
+    if (insertPos !== -1) {
+        // 添加标记注释和声明
+        const insertLines = [
+            '',
+            '/* Function Declarations */',
+            '',
+            ...declText.trimEnd().split('\n'),
+            ''
+        ];
+        
+        lines.splice(insertPos, 0, ...insertLines);
+        return lines.join('\n');
+    }
+    
+    // 策略4：在 #endif 之前插入
+    const endifIndex = findEndifIndex(lines);
+    if (endifIndex !== -1) {
+        const insertLines = [
+            '',
+            '/* Function Declarations */',
+            '',
+            ...declText.trimEnd().split('\n'),
+            ''
+        ];
+        lines.splice(endifIndex, 0, ...insertLines);
+        return lines.join('\n');
+    }
+    
+    // 最后兜底：直接追加到文件末尾
+    return content + '\n\n/* Function Declarations */\n\n' + declText;
+}
+
+/**
+ * 查找 #include 和数据结构定义之后的插入位置
+ */
+function findInsertAfterIncludesAndStructs(lines: string[]): number {
+    let lastIncludeIndex = -1;
+    let lastStructEndIndex = -1;
+    let lastTypedefEndIndex = -1;
+    let defineIndex = -1;
+    
+    let i = 0;
+    while (i < lines.length) {
+        const trimmed = lines[i].trim();
+        
+        // 记录 #define 位置
+        if (trimmed.startsWith('#define') && defineIndex === -1) {
+            defineIndex = i;
+        }
+        
+        // 记录最后一个 #include
+        if (trimmed.startsWith('#include')) {
+            lastIncludeIndex = i;
+        }
+        
+        // 跳过多行注释
+        if (trimmed.startsWith('/*') && !trimmed.includes('*/')) {
+            while (i < lines.length && !lines[i].includes('*/')) {
+                i++;
+            }
+            i++;
+            continue;
+        }
+        
+        // 查找 struct/enum/union 块的结束位置
+        if (/^(typedef\s+)?(struct|enum|union)\b/.test(trimmed)) {
+            let braceCount = 0;
+            let foundBrace = false;
+            const startLine = i;
+            
+            while (i < lines.length) {
+                for (const ch of lines[i]) {
+                    if (ch === '{') {
+                        braceCount++;
+                        foundBrace = true;
+                    } else if (ch === '}') {
+                        braceCount--;
+                    }
+                }
+                
+                if (foundBrace && braceCount === 0) {
+                    // 检查是否有分号或标识符
+                    if (lines[i].includes(';') || /}\s*\w*\s*;?\s*$/.test(lines[i])) {
+                        lastStructEndIndex = i;
+                    }
+                    break;
+                }
+                i++;
+            }
+        }
+        
+        // 查找 typedef 的结束（非 struct/enum/union 类型）
+        if (trimmed.startsWith('typedef') && 
+            !/typedef\s+(struct|enum|union)\b/.test(trimmed)) {
+            // 找到分号结束
+            while (i < lines.length && !lines[i].includes(';')) {
+                i++;
+            }
+            if (i < lines.length) {
+                lastTypedefEndIndex = i;
+            }
+        }
+        
+        i++;
+    }
+    
+    // 确定最终插入位置：取最后一个有效位置
+    let insertPos = -1;
+    
+    if (lastStructEndIndex > insertPos) {
+        insertPos = lastStructEndIndex;
+    }
+    if (lastTypedefEndIndex > insertPos) {
+        insertPos = lastTypedefEndIndex;
+    }
+    if (lastIncludeIndex > insertPos) {
+        insertPos = lastIncludeIndex;
+    }
+    
+    // 如果都没找到，在 #define 之后插入
+    if (insertPos === -1 && defineIndex !== -1) {
+        insertPos = defineIndex;
+    }
+    
+    // 返回插入位置（下一行）
+    if (insertPos !== -1) {
+        // 找到下一个非空行之后的位置
+        let nextPos = insertPos + 1;
+        while (nextPos < lines.length && lines[nextPos].trim() === '') {
+            nextPos++;
+        }
+        return nextPos;
+    }
+    
+    return -1;
+}
+
+/**
+ * 查找最后一个函数声明的行号
+ */
+function findLastDeclarationIndex(lines: string[]): number {
+    let lastIndex = -1;
+    let inMultiLineComment = false;
+    
+    for (let i = 0; i < lines.length; i++) {
+        const trimmed = lines[i].trim();
+        
+        // 处理多行注释
+        if (inMultiLineComment) {
+            if (trimmed.includes('*/')) {
+                inMultiLineComment = false;
+            }
+            continue;
+        }
+        
+        if (trimmed.startsWith('/*') && !trimmed.includes('*/')) {
+            inMultiLineComment = true;
+            continue;
+        }
+        
+        // 跳过单行注释、预处理指令和空行
+        if (trimmed.startsWith('//') || 
+            trimmed.startsWith('#') ||
+            trimmed === '') {
+            continue;
+        }
+        
+        // 匹配函数声明: 返回类型 函数名(参数);
+        if (trimmed.endsWith(';') && 
+            trimmed.includes('(') && 
+            trimmed.includes(')')) {
+            
+            const parenIdx = trimmed.indexOf('(');
+            const beforeParen = trimmed.substring(0, parenIdx).trim();
+            const parts = beforeParen.split(/\s+/);
+            
+            // 至少有返回类型和函数名两部分
+            if (parts.length >= 2) {
+                // 验证函数名是否有效
+                const funcName = parts[parts.length - 1];
+                if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(funcName)) {
+                    lastIndex = i;
+                }
+            }
         }
     }
+    
+    return lastIndex;
+}
 
-    // 生成要插入的声明文本
-    const declText = '\n/* Function Declarations */\n' + 
-        declarations.map(d => d + '\n').join('') + '\n';
-
-    if (endifIndex !== -1) {
-        // 在 #endif 之前插入
-        lines.splice(endifIndex, 0, declText.trimEnd());
-        return lines.join('\n');
-    } else {
-        // 没有找到 #endif，直接追加
-        return content + '\n' + declText;
+/**
+ * 查找声明区域标记注释
+ */
+function findDeclarationMarker(lines: string[]): number {
+    const markers = [
+        /function\s*declarations?/i,
+        /函数声明/i,
+        /public\s*functions?/i,
+        /API\s*declarations?/i,
+        /public\s*API/i
+    ];
+    
+    let inMultiLineComment = false;
+    let commentStartLine = -1;
+    
+    for (let i = 0; i < lines.length; i++) {
+        const trimmed = lines[i].trim();
+        
+        // 处理多行注释
+        if (inMultiLineComment) {
+            for (const marker of markers) {
+                if (marker.test(trimmed)) {
+                    return i;
+                }
+            }
+            if (trimmed.includes('*/')) {
+                inMultiLineComment = false;
+            }
+            continue;
+        }
+        
+        if (trimmed.startsWith('/*') && !trimmed.includes('*/')) {
+            inMultiLineComment = true;
+            commentStartLine = i;
+            // 检查注释开始行是否包含标记
+            for (const marker of markers) {
+                if (marker.test(trimmed)) {
+                    // 找到注释结束
+                    for (let j = i; j < lines.length; j++) {
+                        if (lines[j].includes('*/')) {
+                            return j;
+                        }
+                    }
+                    return i;
+                }
+            }
+            continue;
+        }
+        
+        // 单行注释
+        if (trimmed.startsWith('//') || (trimmed.startsWith('/*') && trimmed.includes('*/'))) {
+            for (const marker of markers) {
+                if (marker.test(trimmed)) {
+                    return i;
+                }
+            }
+        }
     }
+    
+    return -1;
+}
+
+/**
+ * 查找 #endif 的行号
+ */
+function findEndifIndex(lines: string[]): number {
+    for (let i = lines.length - 1; i >= 0; i--) {
+        if (lines[i].trim().startsWith('#endif')) {
+            return i;
+        }
+    }
+    return -1;
 }
 
 /**
